@@ -17,6 +17,7 @@ Attribute VB_Name = "JmaHourly"
 '     ~áEÏá‚ÍŠ¦Œó”N‚²‚Æ‚Ì‰^—pŠúŠÔ“à‚ÌŒ‡‘ª‚¾‚¯‘ã‘Ö’n“_1¨2¨3‚Å•âŠ®
 '     ‘ã‘Ö’n“_‚Ì’lƒIƒŒƒ“ƒWA•âŠÔ’l—Î‚Å’…F‚µA”õl—ñ‚Éu•âŠ®F‹C‰·©Œàv‚È‚Ç‚ğ•\¦
 '
+'   Às’†‚Í Esc ƒL[‚Å’†’f‚Å‚«‚Ü‚·i‘‚«o‚µ‘O‚É’†’f‚µ‚½•ª‚Í‘‚«o‚³‚ê‚Ü‚¹‚ñj
 '   QÆİ’è•s—vBHTML‰ğÍ‚Í•¶š—ñˆ—‚Ì‚İ
 '==========================================================================
 Option Explicit
@@ -93,6 +94,9 @@ Private Const USE_SUBSTITUTE As Boolean = True       ' Œ‡‘¹‚ğ‘ã‘Ö’n“_E•âŠÔ‚Å•âŠ
 Private Const INTERP_MAX_HOURS As Double = 3         ' •âŠÔ‚·‚éŒ‡‘¹‚ÌÅ‘å’·‚³iŠÔj
 Private Const CHECK_ITEMS As String = "‹C‰·,¼“x,~…—Ê,•—‘¬"   ' Šm”F‚Åu”’l‚ª“ü‚Á‚Ä‚¢‚é‚©v‚ğŒ©‚é€–Úi‡C‚Ì€–Ú–¼j
 Private Const WAIT_SEC As Long = 1                   ' 1ƒy[ƒWæ“¾‚²‚Æ‚Ì‘Ò‹@•biƒT[ƒo[•‰‰×‘Îôj
+Private Const HTTP_TIMEOUT_SEC As Long = 30          ' 1ƒy[ƒW‚Ì’ÊM‚ğ‘Ò‚ÂÅ‘å•b”i’´‚¦‚½‚ç‘Å‚¿Ø‚Á‚ÄÄsj
+Private Const HTTP_RETRY As Long = 2                 ' ’ÊM‚É¸”s‚µ‚½‚Æ‚«‚ÌÄs‰ñ”
+Private Const PROXY_SERVER As String = ""            ' Ğ“àƒvƒƒLƒVi—á "proxy.example.co.jp:8080"jB‹ó—“Windows‚Ìİ’è‚É]‚¤
 Private Const SUB_COLOR As Long = 10086143           ' ‘ã‘Ö’n“_‚Ì’l‚ÌF RGB(255,230,153)
 Private Const INT_COLOR As Long = 13561798           ' •âŠÔ’l‚ÌF       RGB(198,239,206)
 
@@ -122,6 +126,14 @@ Private gSubName() As String, gSubPrec() As String, gSubBlock() As String
 Private gCache As Object
 Private gSnowPass As Boolean
 Private gSnowOK() As Boolean
+Private gHttpOK As String                       ' ’ÊM‚É¬Œ÷‚µ‚½•”•iiˆÈ~‚Í‚±‚ê‚ğÅ‰‚Ég‚¤j
+Private gSavedCalc As Long, gFastOn As Boolean
+
+#If VBA7 Then
+    Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal ms As Long)
+#Else
+    Private Declare Sub Sleep Lib "kernel32" (ByVal ms As Long)
+#End If
 
 '==========================================================================
 ' Àsƒ}ƒNƒ
@@ -156,9 +168,10 @@ Private Function RunCore(ByVal d1 As Date, ByVal d2 As Date, ByVal onlyStation A
     Dim nSlot As Long, maxGap As Long, k As Long, i As Long, off As Long, h As Long, c As Long
     Dim d As Date, ser() As Variant, flg() As String, dayRes As Variant
     Dim failed As Collection, fd As Variant, errMsg As String
-    Dim serAll() As Variant, flgAll() As Variant, useK() As Boolean
+    Dim serAll() As Variant, flgAll() As Variant, useK() As Boolean, errNo As Long
 
     On Error GoTo ErrHandler
+    BeginFast
     gStep = "’n“_İ’è‚Ì“Ç‚İ‚İ"
     ReadSettings PrepareSettingSheet(), names, precs, blocks, weights, nPt
     If nPt = 0 Then Err.Raise vbObjectError + 10, , "u" & SET_SHEET & "vƒV[ƒg‚É’n“_‚ª‚ ‚è‚Ü‚¹‚ñ"
@@ -168,7 +181,6 @@ Private Function RunCore(ByVal d1 As Date, ByVal d2 As Date, ByVal onlyStation A
     maxGap = CLng(INTERP_MAX_HOURS)
     ReDim serAll(1 To nPt): ReDim flgAll(1 To nPt): ReDim useK(1 To nPt)
 
-    Application.ScreenUpdating = False
     For k = 1 To nPt
         If onlyStation = "" Or onlyStation = names(k) Then
             useK(k) = True
@@ -185,12 +197,14 @@ Private Function RunCore(ByVal d1 As Date, ByVal d2 As Date, ByVal onlyStation A
                 off = (d - d1) * 24
                 On Error Resume Next
                 dayRes = GetHourlyDay(precs(k), blocks(k), d)
-                If Err.Number <> 0 Then
+                errNo = Err.Number
+                If errNo <> 0 Then
                     failed.Add Array(d, Err.Description)
                     Err.Clear
                     dayRes = Empty
                 End If
                 On Error GoTo ErrHandler
+                If errNo = 18 Then Err.Raise 18              ' Esc ‚Å’†’f
                 If IsArray(dayRes) Then
                     For h = 1 To 24
                         For c = 2 To J_COLS: ser(off + h, c) = dayRes(h, c): Next c
@@ -236,16 +250,18 @@ Private Function RunCore(ByVal d1 As Date, ByVal d2 As Date, ByVal onlyStation A
     gStep = "Œ•Êƒtƒ@ƒCƒ‹‚Ö‚Ì‘‚«o‚µ"
     WriteMonthlyFiles d1, d2, names, nPt, useK, serAll, flgAll
 
-    Application.StatusBar = False
-    Application.ScreenUpdating = True
+    EndFast
     RunCore = errMsg
     Exit Function
 
 ErrHandler:
-    Application.StatusBar = False
-    Application.ScreenUpdating = True
-    Application.DisplayAlerts = True
-    MsgBox "ˆ—: " & gStep & vbCrLf & "ƒGƒ‰[”Ô†: " & Err.Number & vbCrLf & Err.Description, vbCritical
+    EndFast
+    If Err.Number = 18 Then
+        MsgBox "Esc ƒL[‚Å’†’f‚µ‚Ü‚µ‚½iˆ—’†F" & gStep & "jB" & vbCrLf & _
+               "‘‚«o‚µ‘O‚É’†’f‚µ‚½•ª‚Í‘‚«o‚³‚ê‚Ä‚¢‚Ü‚¹‚ñB", vbExclamation
+    Else
+        MsgBox "ˆ—: " & gStep & vbCrLf & "ƒGƒ‰[”Ô†: " & Err.Number & vbCrLf & Err.Description, vbCritical
+    End If
     RunCore = "#ERROR"
 End Function
 
@@ -488,10 +504,15 @@ Private Function OpenMonthFile(ByVal m1 As Date, ByVal createIfMissing As Boolea
         If StrComp(wb.FullName, path, vbTextCompare) = 0 Then Set OpenMonthFile = wb: Exit Function
     Next wb
     If Dir(path) <> "" Then
-        Set OpenMonthFile = Workbooks.Open(path, ReadOnly:=readOnly)
+        Set wb = Workbooks.Open(path, UpdateLinks:=0, ReadOnly:=readOnly, Notify:=False)
+        If Not readOnly And wb.ReadOnly Then
+            wb.Close SaveChanges:=False
+            Err.Raise vbObjectError + 30, , "u" & fname & "v‚ª‚Ù‚©‚Ìli‚Ü‚½‚Í•Ê‚ÌExcelj‚ÅŠJ‚©‚ê‚Ä‚¢‚é‚½‚ß‘‚«‚ß‚Ü‚¹‚ñB•Â‚¶‚Ä‚©‚çÀs‚µ‚Ä‚­‚¾‚³‚¢B"
+        End If
+        Set OpenMonthFile = wb
     ElseIf createIfMissing Then
         If TEMPLATE_FILE <> "" Then
-            Set wb = Workbooks.Open(TEMPLATE_FILE)
+            Set wb = Workbooks.Open(TEMPLATE_FILE, UpdateLinks:=0, ReadOnly:=True, Notify:=False)
         Else
             Set wb = Workbooks.Add(xlWBATWorksheet)
         End If
@@ -569,8 +590,9 @@ Private Function CheckCore(ByVal d1 As Date, ByVal d2 As Date, nIssue As Long, n
     Dim files As Object, key As Variant, m1 As Date, wb As Workbook, ws As Worksheet, wasOpen As Boolean
     Dim dayList As Collection, dv As Variant, k As Long, h As Long, rr As Long
     Dim rep As Worksheet, outR As Long, missing As Object, problem As String, v As Variant
-    Dim colVals() As Variant, r1 As Long, r2 As Long
+    Dim r1 As Long, r2 As Long, tCol As Variant, chkCols() As Variant
 
+    On Error GoTo ErrHandler
     ReadSettings PrepareSettingSheet(), names, precs, blocks, weights, nPt
     GetItemMap cols, srcs, hdrs, nItem
     Set missing = CreateObject("Scripting.Dictionary")
@@ -586,6 +608,7 @@ Private Function CheckCore(ByVal d1 As Date, ByVal d2 As Date, nIssue As Long, n
             If InStr(hdrs(x), Trim$(item)) = 1 Then nChk = nChk + 1: checkX(nChk) = x
         Next x
     Next item
+    ReDim chkCols(1 To nItem)
 
     Set rep = GetOrAddSheetIn(ThisWorkbook, CHECK_SHEET)
     rep.Cells.Clear
@@ -593,7 +616,7 @@ Private Function CheckCore(ByVal d1 As Date, ByVal d2 As Date, nIssue As Long, n
     rep.Range("A1:F1").Font.Bold = True
     outR = 2
 
-    Application.ScreenUpdating = False
+    BeginFast
     Set files = TargetFiles(d1, d2)
     For Each key In files.Keys
         m1 = DateSerial(CLng(Left$(key, 4)), CLng(Right$(key, 2)), 1)
@@ -622,17 +645,22 @@ Private Function CheckCore(ByVal d1 As Date, ByVal d2 As Date, nIssue As Long, n
                     AddMissing missing, names(k), dv
                 Else
                     r1 = RowOf(m1, dv, 1): r2 = r1 + 23
+                    DoEvents
+                    If timeX > 0 Then tCol = ws.Range(cols(timeX) & r1 & ":" & cols(timeX) & r2).Value
+                    For x = 1 To nChk
+                        chkCols(x) = ws.Range(cols(checkX(x)) & r1 & ":" & cols(checkX(x)) & r2).Value
+                    Next x
                     For h = 1 To 24
                         rr = r1 + h - 1
                         problem = ""
                         If timeX > 0 Then
-                            If CStr(ws.Range(cols(timeX) & rr).Value) = "" Then problem = "–¢‘‚«‚İi‚ª‹ó—“j"
+                            If CStr(tCol(h, 1)) = "" Then problem = "–¢‘‚«‚İi‚ª‹ó—“j"
                         End If
                         If problem = "" Then
                             Dim nEmpty As Long, lst As String
                             nEmpty = 0: lst = ""
                             For x = 1 To nChk
-                                v = ws.Range(cols(checkX(x)) & rr).Value
+                                v = chkCols(x)(h, 1)
                                 If Not IsNumeric(v) Or CStr(v) = "" Then
                                     nEmpty = nEmpty + 1
                                     lst = lst & IIf(lst = "", "", "E") & hdrs(checkX(x))
@@ -660,9 +688,19 @@ Private Function CheckCore(ByVal d1 As Date, ByVal d2 As Date, nIssue As Long, n
     Next key
 
     rep.Columns("A:F").AutoFit
-    Application.StatusBar = False
-    Application.ScreenUpdating = True
+    EndFast
     Set CheckCore = missing
+    Exit Function
+
+ErrHandler:
+    EndFast
+    If Err.Number = 18 Then
+        MsgBox "Esc ƒL[‚ÅŠm”F‚ğ’†’f‚µ‚Ü‚µ‚½B", vbExclamation
+    Else
+        MsgBox "Šm”F’†‚ÌƒGƒ‰[: " & Err.Number & vbCrLf & Err.Description, vbCritical
+    End If
+    nIssue = 0: nUnwritten = 0
+    Set CheckCore = CreateObject("Scripting.Dictionary")
 End Function
 
 Private Sub WriteIssue(rep As Worksheet, outR As Long, ByVal path As String, ByVal nm As String, _
@@ -820,6 +858,7 @@ Private Function GetHourlyDay(ByVal precNo As String, ByVal blockNo As String, B
     GetHourlyDay = res
     Exit Function
 Fail:
+    If Err.Number = 18 Then Err.Raise 18             ' Esc ‚Í’†’f‚Æ‚µ‚Äã‚Ö
     msg = Err.Description
     gCache(key) = msg
     Err.Raise vbObjectError + 20, , msg
@@ -894,9 +933,13 @@ Private Sub FillHourlyAt(ser() As Variant, flg() As String, ByVal k As Long, ByV
 End Sub
 
 Private Function SubDay(ByVal k As Long, ByVal s As Long, ByVal d As Date) As Variant
+    Dim errNo As Long
     On Error Resume Next
     SubDay = GetHourlyDay(gSubPrec(k, s), gSubBlock(k, s), d)
-    If Err.Number <> 0 Then SubDay = Empty
+    errNo = Err.Number
+    On Error GoTo 0
+    If errNo = 18 Then Err.Raise 18                   ' Esc ‚Å’†’f
+    If errNo <> 0 Then SubDay = Empty
 End Function
 
 Private Function SnowGate(ByVal isSnow As Boolean, ByVal i As Long) As Boolean
@@ -1238,11 +1281,24 @@ Private Function CleanText(ByVal s As String) As String
 End Function
 
 Private Function HttpGetUtf8(ByVal url As String) As String
-    Dim body As Variant, stm As Object
-    body = TryGet("WinHttp.WinHttpRequest.5.1", url)
-    If IsEmpty(body) Then body = TryGet("MSXML2.ServerXMLHTTP.6.0", url)
-    If IsEmpty(body) Then body = TryGet("MSXML2.XMLHTTP", url)
-    If IsEmpty(body) Then Err.Raise vbObjectError + 1, , "‹CÛ’¡ƒTƒCƒg‚ÉÚ‘±‚Å‚«‚Ü‚¹‚ñ‚Å‚µ‚½"
+    Dim body As Variant, stm As Object, progs As Variant, p As String, idx As Long, attempt As Long, lastErr As String
+
+    ' ‘O‰ñ¬Œ÷‚µ‚½•”•i ¨ XMLHTTPiWindows‚ÌƒvƒƒLƒVİ’è‚ğg‚¤j¨ WinHttp ¨ ServerXMLHTTP ‚Ì‡
+    progs = Array("", "MSXML2.XMLHTTP.6.0", "WinHttp.WinHttpRequest.5.1", "MSXML2.ServerXMLHTTP.6.0")
+    For attempt = 0 To HTTP_RETRY
+        progs(0) = gHttpOK
+        body = Empty
+        For idx = 0 To UBound(progs)
+            p = progs(idx)
+            If p <> "" And Not (idx > 0 And p = gHttpOK) Then
+                body = TryGet(p, url, lastErr)
+                If Not IsEmpty(body) Then gHttpOK = p: Exit For
+            End If
+        Next idx
+        If Not IsEmpty(body) Then Exit For
+        If attempt < HTTP_RETRY Then WaitSec 3
+    Next attempt
+    If IsEmpty(body) Then Err.Raise vbObjectError + 1, , "‹CÛ’¡ƒTƒCƒg‚ÉÚ‘±‚Å‚«‚Ü‚¹‚ñ‚Å‚µ‚½i" & lastErr & "j"
 
     Set stm = CreateObject("ADODB.Stream")
     stm.Type = 1: stm.Open
@@ -1253,18 +1309,97 @@ Private Function HttpGetUtf8(ByVal url As String) As String
     stm.Close
 End Function
 
-Private Function TryGet(ByVal progId As String, ByVal url As String) As Variant
-    Dim http As Object
+' ”ñ“¯Šú‚Å‘—M‚µA‘Ò‚ÂŠÔ‚à Excel ‚ªŒÅ‚Ü‚ç‚È‚¢‚æ‚¤‚É‚·‚éiHTTP_TIMEOUT_SEC ‚Å‘Å‚¿Ø‚èj
+Private Function TryGet(ByVal progId As String, ByVal url As String, lastErr As String) As Variant
+    Dim http As Object, t0 As Double, done As Boolean, isWinHttp As Boolean, isServer As Boolean
     On Error GoTo Fail
+    isWinHttp = (InStr(1, progId, "WinHttp", vbTextCompare) > 0)
+    isServer = (InStr(1, progId, "ServerXMLHTTP", vbTextCompare) > 0)
     Set http = CreateObject(progId)
-    http.Open "GET", url, False
+    If isWinHttp Or isServer Then
+        http.setTimeouts 10000, 10000, 15000, HTTP_TIMEOUT_SEC * 1000
+        If PROXY_SERVER <> "" Then
+            If isWinHttp Then http.SetProxy 2, PROXY_SERVER Else http.setProxy 2, PROXY_SERVER
+        End If
+    End If
+    http.Open "GET", url, True
     http.setRequestHeader "User-Agent", "Mozilla/5.0"
+    http.setRequestHeader "Cache-Control", "no-cache"
+    http.setRequestHeader "If-Modified-Since", "Sat, 01 Jan 2000 00:00:00 GMT"   ' ŒÃ‚¢ƒLƒƒƒbƒVƒ…‚ğg‚í‚È‚¢
     http.send
-    If http.Status = 200 Then TryGet = http.responseBody
+
+    t0 = Timer
+    Do
+        If isWinHttp Then
+            done = http.WaitForResponse(0)
+        Else
+            done = (http.readyState = 4)
+        End If
+        If done Then Exit Do
+        If Elapsed(t0) > HTTP_TIMEOUT_SEC Then
+            http.abort
+            lastErr = "ƒ^ƒCƒ€ƒAƒEƒg " & HTTP_TIMEOUT_SEC & "•bi" & ShortProg(progId) & "j"
+            TryGet = Empty
+            Exit Function
+        End If
+        Application.StatusBar = "’ÊM’†c " & Int(Elapsed(t0)) & "•biEsc‚Å’†’fj"
+        DoEvents
+        Sleep 50
+    Loop
+
+    If http.Status = 200 Then
+        TryGet = http.responseBody
+    Else
+        lastErr = "HTTP " & http.Status & "i" & ShortProg(progId) & "j"
+        TryGet = Empty
+    End If
     Exit Function
 Fail:
+    If Err.Number = 18 Then Err.Raise 18                ' Esc ‚Íã‚Ö“`‚¦‚é
+    lastErr = Err.Description & "i" & ShortProg(progId) & "j"
     TryGet = Empty
 End Function
+
+Private Function ShortProg(ByVal progId As String) As String
+    ShortProg = Split(progId, ".")(0) & "." & Split(progId, ".")(1)
+End Function
+
+Private Function Elapsed(ByVal t0 As Double) As Double
+    Elapsed = Timer - t0
+    If Elapsed < 0 Then Elapsed = Elapsed + 86400#    ' Œß‘O0‚ğ‚Ü‚½‚¢‚¾ê‡
+End Function
+
+' ‘Ò‹@’†‚à Excel ‚ª‰“š‚·‚é‚æ‚¤‚É­‚µ‚¸‚Â‘Ò‚Â
+Private Sub WaitSec(ByVal sec As Double)
+    Dim t0 As Double
+    t0 = Timer
+    Do While Elapsed(t0) < sec
+        DoEvents
+        Sleep 50
+    Loop
+End Sub
+
+' ‰æ–ÊXVEÄŒvZEƒCƒxƒ“ƒg‚ğ~‚ß‚Ä‚‘¬‰»iI—¹‚ÉŒ³‚É–ß‚·jBEsc ‚Å’†’f‰Â”\‚É‚·‚é
+Private Sub BeginFast()
+    If gFastOn Then Exit Sub
+    gSavedCalc = Application.Calculation
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.Calculation = xlCalculationManual
+    Application.EnableCancelKey = xlErrorHandler
+    gFastOn = True
+End Sub
+
+Private Sub EndFast()
+    If Not gFastOn Then Exit Sub
+    Application.Calculation = gSavedCalc
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+    Application.StatusBar = False
+    Application.EnableCancelKey = xlInterrupt
+    gFastOn = False
+End Sub
 
 Private Function IsMissJ(ByVal v As Variant, ByVal c As Long) As Boolean
     If VarType(v) = vbDouble Then Exit Function
@@ -1382,5 +1517,5 @@ End Function
 
 Private Function FetchPage(ByVal page As String, ByVal precNo As String, ByVal blockNo As String, ByVal d As Date) As String
     FetchPage = HttpGetUtf8(BuildUrl(precNo, blockNo, d, page))
-    Application.Wait Now + TimeSerial(0, 0, WAIT_SEC)
+    WaitSec WAIT_SEC
 End Function
